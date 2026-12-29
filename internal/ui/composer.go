@@ -373,31 +373,21 @@ func (c *Composer) readInteractive(f *os.File, mode, model string, ctxPct int) R
 // formatComposer builds the exact visual lines of the composer box and returns the
 // 0-based cursor column offset inside the input line.
 func (c *Composer) formatComposer(mode, model string, ctxPct int, buf []rune, cursor, acSel int, ctrlCPending bool, w int) ([]string, int) {
-	inner := boxInner(w, 76)
-	borderCol := ColSubtle
-	if mode == "auto" {
-		borderCol = ColAmber
-	} else if mode == "plan" {
-		borderCol = ColIndigo
-	}
+	// Flat composer: thin rules above and below, "› " prompt, no box.
+	ruleW := max(10, w-3)
+	rule := c.UI.fgRGB(ColSubtle, strings.Repeat("─", ruleW))
+	inner := ruleW - 2
 
-	// Top border: " ╭ <mode> · <model> ── <pct>% ╮" == exactly inner+5 <= w-1 cols.
-	topRight := c.UI.fgRGB(ColMuted, fmt.Sprintf(" %d%% ", ctxPct))
-	badge := c.UI.modeBadge(mode)
-	modelMax := (inner + 2) - visualLen(" "+mode+" ·  ") - visualLen(topRight) - 1
-	var topLeft string
-	if modelMax >= 6 {
-		topLeft = " " + badge + c.UI.fgRGB(ColMuted, " · "+TruncRunes(model, modelMax)+" ")
-	} else {
-		topLeft = " " + badge + " "
-	}
-	dashLen := (inner + 2) - visualLen(topLeft) - visualLen(topRight)
-	if dashLen < 1 {
-		dashLen = 1
-	}
-	top := " " + c.UI.fgRGB(borderCol, "╭") + topLeft + c.UI.fgRGB(borderCol, strings.Repeat("─", dashLen)) + topRight + c.UI.fgRGB(borderCol, "╮")
+	// Top rule carries the mode and context % on the right.
+	topRight := fmt.Sprintf(" %d%% ", ctxPct)
+	topLeft := " " + mode + " · " + model + " "
+	topLeft = TruncRunes(topLeft, max(4, ruleW-visualLen(topRight)-1))
+	top := c.UI.fgRGB(ColSubtle, strings.Repeat("─", 1)) + c.UI.fgRGB(ColMuted, topLeft) +
+		c.UI.fgRGB(ColSubtle, strings.Repeat("─", max(1, ruleW-visualLen(topLeft)-visualLen(topRight)))) +
+		c.UI.fgRGB(ColMuted, topRight)
+	top = " " + top
 
-	// Input row: " │ › <inputCell> │" == exactly inner+5 <= w-1 cols.
+	// Input row: "  › <inputCell>" with a 4-column prefix.
 	textStr := string(buf)
 	displayRunes := buf
 	isMulti := strings.Contains(textStr, "\n")
@@ -427,8 +417,8 @@ func (c *Composer) formatComposer(mode, model string, ctxPct int, buf []rune, cu
 	} else {
 		inputCell = padRightVisual(c.UI.fgRGB(ColText, visible), inputW)
 	}
-	inputLine := " " + c.UI.fgRGB(borderCol, "│ ") + c.UI.fgRGB(ColAccent, "› ") + inputCell + c.UI.fgRGB(borderCol, " │")
-	botLine := " " + c.UI.fgRGB(borderCol, "╰"+strings.Repeat("─", inner+2)+"╯")
+	inputLine := "  " + c.UI.boldRGB(ColAccent, "› ") + inputCell
+	botLine := " " + rule
 
 	out := []string{top, inputLine, botLine}
 
@@ -471,7 +461,7 @@ func (c *Composer) formatComposer(mode, model string, ctxPct int, buf []rune, cu
 		out = append(out, "  "+c.UI.fgRGB(ColMuted, TruncRunes("press Ctrl+C again or /quit", inner)))
 	}
 
-	colOffset := 5 // " │ › " is 5 columns wide (0-based C shift lands right after '› ').
+	colOffset := 4 // "  › " is 4 columns wide.
 	if !isMulti {
 		colOffset += cursor - viewStart
 	} else {

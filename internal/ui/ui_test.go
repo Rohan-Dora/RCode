@@ -64,7 +64,7 @@ func TestToolCardAndStreamRenderer(t *testing.T) {
 	sr.Write("# Title\n- item\n```go\nfmt.Println(1)\n```\n")
 	sr.Finish()
 	md := buf.String()
-	if !strings.Contains(md, "╭─ go") || !strings.Contains(md, "• item") || !strings.Contains(md, "╰─") {
+	if !strings.Contains(md, "go") || !strings.Contains(md, "• item") || strings.Contains(md, "╭") || strings.Contains(md, "╰") {
 		t.Fatalf("unexpected rendered markdown: %q", md)
 	}
 }

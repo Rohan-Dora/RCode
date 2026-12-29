@@ -13,7 +13,7 @@ type RGB struct {
 }
 
 var (
-	ColAccent   = RGB{88, 209, 235}  // electric cyan
+	ColAccent   = RGB{255, 37, 65}   // #ff2541 brand red
 	ColIndigo   = RGB{139, 125, 255} // soft indigo
 	ColMint     = RGB{63, 185, 80}   // emerald green
 	ColAmber    = RGB{227, 179, 65}  // warm amber

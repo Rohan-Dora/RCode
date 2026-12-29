@@ -545,38 +545,35 @@ func (u *UI) PrintDiffPreview(preview string) {
 // PrintPermissionCard renders a sleek mobile-friendly approval box strictly <= w-1 cols.
 func (u *UI) PrintPermissionCard(title, detail, preview string) string {
 	u.renderPermissionBox(title, detail, preview)
-	btn := fmt.Sprintf("  %s Yes  %s Always  %s No : ", u.boldRGB(ColMint, "[y]"), u.boldRGB(ColAmber, "[a]"), u.boldRGB(ColCoral, "[n]"))
+	btn := fmt.Sprintf("  %s yes  %s always  %s no: ", u.boldRGB(ColAccent, "y"), u.boldRGB(ColAccent, "a"), u.boldRGB(ColAccent, "n"))
 	return u.ReadChoice(btn)
 }
 
 func (u *UI) renderPermissionBox(title, detail, preview string) {
 	w := u.Width()
-	inner := boxInner(w, 64)
-	tTitle := TruncRunes(title, max(8, inner-1))
-	dashN := max(1, inner+2-visualLen(" "+tTitle+" "))
+	inner := max(20, min(w-4, 76))
 	fmt.Fprintln(u.Out)
-	fmt.Fprintln(u.Out, " "+u.fgRGB(ColAmber, "╭")+" "+u.boldRGB(ColAmber, tTitle)+" "+u.fgRGB(ColAmber, strings.Repeat("─", dashN)+"╮"))
+	fmt.Fprintln(u.Out, "  "+u.boldRGB(ColText, TruncRunes(title, inner)))
 	if preview != "" {
 		lines := strings.Split(preview, "\n")
 		if len(lines) > 10 {
 			lines = append(lines[:10], fmt.Sprintf("… (+%d lines)", len(lines)-10))
 		}
 		for _, l := range lines {
-			t := TruncRunes(l, inner)
+			t := TruncRunes(l, inner-2)
 			col := ColMuted
 			if strings.HasPrefix(t, "+ ") {
 				col = ColMint
 			} else if strings.HasPrefix(t, "- ") {
 				col = ColCoral
 			}
-			fmt.Fprintln(u.Out, " "+u.fgRGB(ColAmber, "│ ")+padRightVisual(u.fgRGB(col, t), inner)+u.fgRGB(ColAmber, " │"))
+			fmt.Fprintln(u.Out, "    "+u.fgRGB(col, t))
 		}
 	} else if detail != "" {
-		for _, line := range wrapLine(detail, inner) {
-			fmt.Fprintln(u.Out, " "+u.fgRGB(ColAmber, "│ ")+padRightVisual(u.fgRGB(ColAccent, line), inner)+u.fgRGB(ColAmber, " │"))
+		for _, line := range wrapLine(detail, inner-2) {
+			fmt.Fprintln(u.Out, "    "+u.fgRGB(ColMuted, line))
 		}
 	}
-	fmt.Fprintln(u.Out, " "+u.fgRGB(ColAmber, "╰"+strings.Repeat("─", inner+2)+"╯"))
 }
 
 // ReadPaste reads multi-line input until a line containing only ".".
@@ -1102,19 +1099,15 @@ func (r *StreamRenderer) flushLine(withNL bool) {
 	trimmed := strings.TrimSpace(line)
 	if strings.HasPrefix(trimmed, "```") {
 		r.inCode = !r.inCode
-		w := min(56, max(18, r.ui.Width()-4))
 		if r.inCode {
 			lang := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
 			if lang == "" {
 				lang = "code"
 			}
-			dashes := max(2, w-visualLen(lang)-5)
-			fmt.Fprint(r.ui.Out, r.ui.fgRGB(ColSubtle, "  ╭─ ")+r.ui.fgRGB(ColAccent, lang)+r.ui.fgRGB(ColSubtle, " "+strings.Repeat("─", dashes)))
-		} else {
-			fmt.Fprint(r.ui.Out, r.ui.fgRGB(ColSubtle, "  ╰"+strings.Repeat("─", max(2, w-2))))
+			fmt.Fprint(r.ui.Out, "  "+r.ui.fgRGB(ColMuted, lang))
 		}
 	} else if r.inCode {
-		fmt.Fprint(r.ui.Out, r.ui.fgRGB(ColSubtle, "  │ ")+r.styleCodeLine(line))
+		fmt.Fprint(r.ui.Out, "    "+r.styleCodeLine(line))
 	} else if strings.HasPrefix(line, "#") {
 		heading := strings.TrimLeft(line, "# ")
 		maxW := max(16, r.ui.Width()-3)
