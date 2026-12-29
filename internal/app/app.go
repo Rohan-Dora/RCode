@@ -353,19 +353,42 @@ func handleCommand(raw string, u *ui.UI, ag *agent.Agent, cfg *config.Config, da
 }
 
 func printMobileHelp(u *ui.UI) {
-	lines := []string{
-		"/m  model picker        /p  mode (ask/auto/plan)",
-		"/c  compact history     /u  tokens & cost",
-		"/d  git diff            /r  undo last edit",
-		"/n  new session         /s  resume session",
-		"/k  cache mode          /b  token/₹ budget",
-		"/paste  multi-line      /copy  clipboard",
-		"/setup  API wizard      /q  quit",
-		"Tip: end a line with \\ for next line.",
-	}
 	fmt.Fprintln(u.Out)
 	fmt.Fprintln(u.Out, u.Rule("commands"))
-	for _, l := range lines {
+	if u.Width() >= 54 {
+		lines := []string{
+			"/m  model picker        /p  mode (ask/auto/plan)",
+			"/c  compact history     /u  tokens & cost",
+			"/d  git diff            /r  undo last edit",
+			"/n  new session         /s  resume session",
+			"/k  cache mode          /b  token budget",
+			"/paste  multi-line      /copy  clipboard",
+			"/setup  API wizard      /q  quit",
+			"Tip: end a line with \\ for next line.",
+		}
+		for _, l := range lines {
+			fmt.Fprintln(u.Out, "  "+u.Dim(l))
+		}
+		return
+	}
+	narrow := []string{
+		"/m  model picker",
+		"/p  mode (ask/auto/plan)",
+		"/c  compact history",
+		"/u  tokens & cost",
+		"/d  git diff",
+		"/r  undo last edit",
+		"/n  new session",
+		"/s  resume session",
+		"/k  cache mode",
+		"/b  token budget",
+		"/paste  multi-line input",
+		"/copy   copy last reply",
+		"/setup  API wizard",
+		"/q  quit",
+		"Tip: end line with \\ for newline",
+	}
+	for _, l := range narrow {
 		fmt.Fprintln(u.Out, "  "+u.Dim(l))
 	}
 }
