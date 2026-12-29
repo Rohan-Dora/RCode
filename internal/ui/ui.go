@@ -180,18 +180,10 @@ func (u *UI) renderShimmerLogo(phase float64) string {
 				b.WriteRune(' ')
 				continue
 			}
-			pos := float64(ci) / float64(len(rs))
-			base := lerpRGB(ColAccent, ColIndigo, pos)
-			// Shimmer highlight band traveling left -> right.
-			dist := pos - phase
-			if dist < 0 {
-				dist = -dist
-			}
-			if dist < 0.22 {
-				glow := 1.0 - (dist / 0.22)
-				base = lerpRGB(base, RGB{240, 248, 255}, glow*0.72)
-			}
-			b.WriteString(u.fgRGB(base, string(ch)))
+			// Flat single-color logo: no gradient, no shimmer.
+			_ = ci
+			_ = phase
+			b.WriteString(u.boldRGB(ColText, string(ch)))
 		}
 	}
 	return b.String()
@@ -219,31 +211,14 @@ func (u *UI) PrintHeader(version, model, cwd, mode, cacheFmt string, ctxPct int)
 
 	fmt.Fprintln(u.Out)
 	if w >= 30 {
-		if u.IsTTY && u.TrueColor {
-			fmt.Fprint(u.Out, "\033[?25l")
-			frames := 11
-			for f := 0; f < frames; f++ {
-				phase := float64(f) / float64(frames-1)
-				if f > 0 {
-					fmt.Fprint(u.Out, "\033[2A\r")
-				}
-				fmt.Fprint(u.Out, u.renderShimmerLogo(phase))
-				time.Sleep(24 * time.Millisecond)
-			}
-			// Final settled gradient without bright white hotspot.
-			fmt.Fprint(u.Out, "\033[2A\r")
-			fmt.Fprint(u.Out, u.renderShimmerLogo(2.0))
-			fmt.Fprintln(u.Out, "\033[?25h")
-		} else {
-			fmt.Fprintln(u.Out, u.renderShimmerLogo(2.0))
-		}
+		fmt.Fprintln(u.Out, u.renderShimmerLogo(2.0))
 	} else {
-		fmt.Fprintln(u.Out, "  "+u.boldRGB(ColAccent, "◆ RCode"))
+		fmt.Fprintln(u.Out, "  "+u.boldRGB(ColText, "RCode"))
 	}
 
-	// Clean rounded metadata card strictly <= w-1 columns wide.
+	// Flat metadata block: no borders.
 	inner := boxInner(w, 64)
-	line1Left := u.boldRGB(ColText, version) + " " + u.fgRGB(ColSubtle, "·") + " " + u.modeBadge(mode)
+	line1Left := u.boldRGB(ColText, version) + " " + u.fgRGB(ColMuted, "·") + " " + u.modeBadge(mode)
 	line1Right := u.fgRGB(ColMuted, "cache:"+cacheFmt)
 	gap1 := inner - visualLen(line1Left) - visualLen(line1Right)
 	if gap1 < 1 {
@@ -260,17 +235,16 @@ func (u *UI) PrintHeader(version, model, cwd, mode, cacheFmt string, ctxPct int)
 		left2Max = inner
 		right2 = ""
 	}
-	left2 := u.fgRGB(ColAccent, "●") + " " + u.fgRGB(ColText, TruncRunes(model, left2Max-2))
+	left2 := u.fgRGB(ColText, TruncRunes(model, left2Max))
 	gap2 := max(0, inner-visualLen(left2)-visualLen(right2))
 	row2 := left2 + strings.Repeat(" ", gap2) + right2
 	row3 := padRightVisual(u.fgRGB(ColMuted, TruncRunes(shortCwd, inner)), inner)
 
-	fmt.Fprintln(u.Out, " "+u.fgRGB(ColSubtle, "╭"+strings.Repeat("─", inner+2)+"╮"))
-	fmt.Fprintln(u.Out, " "+u.fgRGB(ColSubtle, "│ ")+row1+u.fgRGB(ColSubtle, " │"))
-	fmt.Fprintln(u.Out, " "+u.fgRGB(ColSubtle, "│ ")+row2+u.fgRGB(ColSubtle, " │"))
-	fmt.Fprintln(u.Out, " "+u.fgRGB(ColSubtle, "│ ")+row3+u.fgRGB(ColSubtle, " │"))
-	fmt.Fprintln(u.Out, " "+u.fgRGB(ColSubtle, "╰"+strings.Repeat("─", inner+2)+"╯"))
-	fmt.Fprintln(u.Out, "  "+u.fgRGB(ColMuted, TruncRunes("type / for cmds · /resume · /clear", max(16, w-3))))
+	fmt.Fprintln(u.Out, "  "+row1)
+	fmt.Fprintln(u.Out, "  "+row2)
+	fmt.Fprintln(u.Out, "  "+row3)
+	fmt.Fprintln(u.Out)
+	fmt.Fprintln(u.Out, "  "+u.fgRGB(ColMuted, TruncRunes("/ for commands · /resume · /clear", max(16, w-3))))
 }
 
 func stripANSI(s string) string {
@@ -526,7 +500,7 @@ func (u *UI) PrintStatusLine(input, cached, output, reasoning, steps int, elapse
 	defer u.mu.Unlock()
 	parts := []string{FormatTokens(input) + " in"}
 	if cached > 0 {
-		parts[0] += " " + u.fgRGB(ColMint, "⚡"+FormatTokens(cached))
+		parts[0] += " " + u.fgRGB(ColMint, "cached "+FormatTokens(cached))
 	}
 	outPart := FormatTokens(output) + " out"
 	if reasoning > 0 {
@@ -1034,28 +1008,12 @@ func (u *UI) StartSpinner(label string) *Spinner {
 					pos = cycle - pos
 					forward = false
 				}
-				var bar strings.Builder
-				for i := 0; i < barWidth; i++ {
-					dist := pos - i
-					if !forward {
-						dist = i - pos
-					}
-					if dist >= 0 && dist <= 3 {
-						t := float64(dist) / 3.0
-						c := lerpRGB(ColAccent, ColIndigo, t)
-						ch := "■"
-						if dist == 3 {
-							ch = "▪"
-						}
-						bar.WriteString(u.fgRGB(c, ch))
-					} else {
-						bar.WriteString(u.fgRGB(ColDimBlock, "⬝"))
-					}
-				}
+				_ = pos
+				_ = forward
 				elapsed := fmt.Sprintf("%.1fs", time.Since(s.started).Seconds())
 				w := u.Width()
-				avail := max(10, w-barWidth-len(elapsed)-6)
-				line := "  " + bar.String() + " " + u.fgRGB(ColText, TruncRunes(lbl, avail)) + " " + u.fgRGB(ColMuted, elapsed)
+				avail := max(10, w-len(elapsed)-6)
+				line := "  " + u.fgRGB(ColMuted, "working") + " " + u.fgRGB(ColText, TruncRunes(lbl, avail)) + " " + u.fgRGB(ColMuted, elapsed)
 
 				s.clear()
 				fmt.Fprint(u.Out, line)
