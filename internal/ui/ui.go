@@ -1174,9 +1174,9 @@ func (r *StreamRenderer) flushLine(withNL bool) {
 		wrapped := wrapLine(body, maxW)
 		for i, wl := range wrapped {
 			if i > 0 {
-				fmt.Fprint(r.ui.Out, "\n    "+indent+r.ui.styleInline(wl))
+				fmt.Fprint(r.ui.Out, "\n    "+indent+r.styleInline(wl))
 			} else {
-				fmt.Fprint(r.ui.Out, "  "+indent+r.ui.fgRGB(ColAccent, "• ")+r.ui.styleInline(wl))
+				fmt.Fprint(r.ui.Out, "  "+indent+r.ui.fgRGB(ColAccent, "• ")+r.styleInline(wl))
 			}
 		}
 	} else {
