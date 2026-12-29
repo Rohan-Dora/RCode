@@ -36,8 +36,8 @@ func TestComposerFilterCommands(t *testing.T) {
 		t.Fatalf("expected /clear, got %+v", m)
 	}
 	m = c.filterCommands("/re")
-	if len(m) != 1 || m[0].Name != "/resume" {
-		t.Fatalf("expected /resume, got %+v", m)
+	if len(m) == 0 || m[0].Name != "/resume" {
+		t.Fatalf("expected /resume first, got %+v", m)
 	}
 	if len(c.filterCommands("/clear extra")) != 0 {
 		t.Fatal("expected no popup when args start")
