@@ -1,8 +1,8 @@
 # Binaries & build outputs
-bin/
-dist/
-rcode
-rcode-*
+/bin/
+/dist/
+/rcode
+/rcode-*
 *.apk
 
 # Logs & local state
