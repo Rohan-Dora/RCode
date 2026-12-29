@@ -1,0 +1,98 @@
+name: Build RCode
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -race -v ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=v0.1.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Locate Android NDK
+        id: ndk
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [[ -z "$NDK" || ! -d "$NDK" ]]; then
+            NDK="$(find /usr/local/lib/android/sdk/ndk -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
+          fi
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          if [[ ! -x "$CC" ]]; then
+            echo "NDK clang not found at $CC" >&2
+            exit 1
+          fi
+          echo "Using NDK clang: $CC"
+          echo "cc=$CC" >> "$GITHUB_OUTPUT"
+
+      - name: Build binaries
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          NDK_CC: ${{ steps.ndk.outputs.cc }}
+        run: |
+          mkdir -p dist
+          LDFLAGS="-s -w -X github.com/Rohan-Dora/RCode/internal/config.Version=${VER}"
+
+          # Native Termux / Android ARM64 (bionic libc, NDK API 24)
+          GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$NDK_CC" \
+            go build -trimpath -ldflags="$LDFLAGS" -o dist/rcode-android-arm64 ./cmd/rcode
+
+          # Pure Go Linux ARM64 (proot / ARM Linux servers)
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+            go build -trimpath -ldflags="$LDFLAGS" -o dist/rcode-linux-arm64 ./cmd/rcode
+
+          # Pure Go Linux AMD64 (desktop / CI / WSL)
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+            go build -trimpath -ldflags="$LDFLAGS" -o dist/rcode-linux-amd64 ./cmd/rcode
+
+          (cd dist && sha256sum rcode-* > SHA256SUMS.txt)
+          ls -lh dist/
+          file dist/rcode-*
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rcode-binaries
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

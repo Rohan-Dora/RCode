@@ -1,0 +1,18 @@
+# Binaries & build outputs
+bin/
+dist/
+rcode
+rcode-*
+*.apk
+
+# Logs & local state
+logs/
+*.log
+.rcode/
+config.json
+.env
+*PAT*.txt
+
+# OS / editor
+.DS_Store
+*.swp
