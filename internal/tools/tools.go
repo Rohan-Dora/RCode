@@ -39,7 +39,41 @@ type PermissionRequest struct {
 type Result struct {
 	Output  string
 	Meta    string
+	Preview string // optional compact card preview (diff / shell tail / top hits)
 	IsError bool
+}
+
+// SummarizeCall extracts a short mobile-friendly label for the live running tool card.
+func SummarizeCall(name, rawArgs string) string {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(rawArgs), &m); err != nil {
+		return ""
+	}
+	get := func(k string) string {
+		if v, ok := m[k].(string); ok {
+			return v
+		}
+		return ""
+	}
+	switch name {
+	case "read", "edit", "write":
+		return get("path")
+	case "search":
+		return get("pattern")
+	case "files":
+		if p := get("pattern"); p != "" {
+			return p
+		}
+		return get("path")
+	case "shell":
+		c := strings.TrimSpace(get("cmd"))
+		if len(c) > 40 {
+			return c[:37] + "..."
+		}
+		return c
+	default:
+		return ""
+	}
 }
 
 type Runner struct {
@@ -432,7 +466,10 @@ func (r *Runner) toolEdit(raw string) Result {
 	if err := os.WriteFile(abs, []byte(updated), mode); err != nil {
 		return Result{Output: "error: " + err.Error(), Meta: rel, IsError: true}
 	}
-	return Result{Output: fmt.Sprintf("edited %s (%d replacement(s))", rel, count), Meta: "edit " + rel}
+	oldN := strings.Count(args.Old, "\n") + 1
+	newN := strings.Count(args.New, "\n") + 1
+	meta := fmt.Sprintf("%s  +%d -%d", rel, newN*count, oldN*count)
+	return Result{Output: fmt.Sprintf("edited %s (%d replacement(s))", rel, count), Meta: meta, Preview: preview}
 }
 
 func (r *Runner) toolWrite(raw string) Result {
@@ -466,7 +503,8 @@ func (r *Runner) toolWrite(raw string) Result {
 	if err := os.WriteFile(abs, []byte(args.Content), 0o644); err != nil {
 		return Result{Output: "error: " + err.Error(), Meta: rel, IsError: true}
 	}
-	return Result{Output: fmt.Sprintf("wrote %s (%d bytes)", rel, len(args.Content)), Meta: "write " + rel}
+	lineCount := strings.Count(args.Content, "\n") + 1
+	return Result{Output: fmt.Sprintf("wrote %s (%d bytes)", rel, len(args.Content)), Meta: fmt.Sprintf("%s  %d lines", rel, lineCount)}
 }
 
 var skipDirs = map[string]bool{
@@ -561,8 +599,14 @@ func (r *Runner) toolSearch(ctx context.Context, raw string) Result {
 	if len(matches) >= maxMatches {
 		out += fmt.Sprintf("\n... (capped at %d matches; narrow path or pattern)", maxMatches)
 	}
-	meta := fmt.Sprintf("search %q (%d hits)", args.Pattern, len(matches))
-	return r.capOutput(out, meta, false)
+	meta := fmt.Sprintf("%q (%d hits)", args.Pattern, len(matches))
+	prevLines := matches
+	if len(prevLines) > 3 {
+		prevLines = prevLines[:3]
+	}
+	res := r.capOutput(out, meta, false)
+	res.Preview = strings.Join(prevLines, "\n")
+	return res
 }
 
 func (r *Runner) toolFiles(ctx context.Context, raw string) Result {
@@ -671,7 +715,9 @@ func (r *Runner) toolShell(ctx context.Context, raw string) Result {
 	}
 	output := strings.TrimRight(buf.String(), "\n")
 	if cctx.Err() == context.DeadlineExceeded {
-		return r.capOutput(output+"\n[timed out after "+fmt.Sprint(timeoutSec)+"s]", "shell timeout: "+shortCmd, true)
+		res := r.capOutput(output+"\n[timed out after "+fmt.Sprint(timeoutSec)+"s]", "timeout: "+shortCmd, true)
+		res.Preview = tailLines(output, 4)
+		return res
 	}
 	if err != nil {
 		code := 1
@@ -683,10 +729,26 @@ func (r *Runner) toolShell(ctx context.Context, raw string) Result {
 		if output != "" {
 			msg = output + "\n" + msg
 		}
-		return r.capOutput(msg, "shell exit "+fmt.Sprint(code)+": "+shortCmd, true)
+		res := r.capOutput(msg, "exit "+fmt.Sprint(code)+": "+shortCmd, true)
+		res.Preview = tailLines(output, 5)
+		return res
 	}
 	if output == "" {
-		output = "(no output, exit 0)"
+		return Result{Output: "(no output, exit 0)", Meta: shortCmd}
 	}
-	return r.capOutput(output, "shell: "+shortCmd, false)
+	res := r.capOutput(output, shortCmd, false)
+	res.Preview = tailLines(output, 4)
+	return res
+}
+
+func tailLines(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || max <= 0 {
+		return ""
+	}
+	lines := strings.Split(s, "\n")
+	if len(lines) > max {
+		lines = lines[len(lines)-max:]
+	}
+	return strings.Join(lines, "\n")
 }

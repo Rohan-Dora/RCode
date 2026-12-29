@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/Rohan-Dora/RCode/internal/config"
 	rctx "github.com/Rohan-Dora/RCode/internal/context"
@@ -40,6 +41,10 @@ func New(cfg *config.Config, client *provider.Client, sess *session.Session, run
 	}
 }
 
+func (a *Agent) ResetWarnings() {
+	a.warned80 = false
+}
+
 func (a *Agent) ContextPercent() int {
 	limit := a.Model.EffectiveContextLimit()
 	if limit <= 0 {
@@ -63,12 +68,12 @@ func (a *Agent) ContextPercent() int {
 
 func (a *Agent) checkBudget() error {
 	if a.Config.SessionBudgetTokens > 0 && a.Session.Totals.TotalTokens() >= a.Config.SessionBudgetTokens {
-		return fmt.Errorf("token budget reached (%s / %s) — adjust with /b or start /n",
+		return fmt.Errorf("token budget reached (%s / %s) — adjust with /budget or /clear",
 			ui.FormatTokens(a.Session.Totals.TotalTokens()), ui.FormatTokens(a.Config.SessionBudgetTokens))
 	}
 	if a.Config.SessionBudgetCost > 0 && a.Session.Totals.Cost >= a.Config.SessionBudgetCost {
 		cur := a.Model.EffectiveCurrency()
-		return fmt.Errorf("cost budget reached (%s / %s) — adjust with /b or start /n",
+		return fmt.Errorf("cost budget reached (%s / %s) — adjust with /budget or /clear",
 			ui.FormatCost(a.Session.Totals.Cost, cur), ui.FormatCost(a.Config.SessionBudgetCost, cur))
 	}
 	return nil
@@ -82,11 +87,13 @@ func (a *Agent) RunTurn(ctx context.Context, userText string) error {
 	if err := a.Session.AddMessage(session.Message{Role: "user", Content: userText}); err != nil {
 		return err
 	}
+	a.UI.PrintUserBubble(userText)
 
 	toolDefs := tools.Definitions()
 	system := rctx.SystemPrompt(a.Tools.Cwd, a.Tools.Mode)
 	var turnUsage session.UsageTotals
 	stepsRun := 0
+	turnStart := time.Now()
 
 	for step := 1; step <= a.Config.MaxSteps; step++ {
 		if ctx.Err() != nil {
@@ -105,10 +112,19 @@ func (a *Agent) RunTurn(ctx context.Context, userText string) error {
 		})
 		a.PrunedLast = pruned
 
-		spin := a.UI.StartSpinner(fmt.Sprintf("%s…", a.Model.DisplayName()))
+		spin := a.UI.StartSpinner(a.Model.DisplayName())
 		sr := a.UI.NewStreamRenderer()
 		gotFirst := false
-		sawReason := false
+		var reasonBuf strings.Builder
+		var reasonStart time.Time
+		reasonPrinted := false
+
+		flushThought := func() {
+			if !reasonPrinted && reasonBuf.Len() > 0 {
+				reasonPrinted = true
+				a.UI.PrintThoughtSummary(time.Since(reasonStart), reasonBuf.Len())
+			}
+		}
 
 		res, err := a.Client.StreamChat(ctx, provider.Request{
 			Provider:  a.Provider,
@@ -119,26 +135,33 @@ func (a *Agent) RunTurn(ctx context.Context, userText string) error {
 			Tools:     toolDefs,
 			MaxTokens: a.Model.EffectiveMaxOutput(),
 		}, provider.StreamCallbacks{
-			OnReasoning: func(_ string) {
-				if !sawReason && !gotFirst {
-					sawReason = true
+			OnReasoning: func(delta string) {
+				if reasonStart.IsZero() {
+					reasonStart = time.Now()
+				}
+				reasonBuf.WriteString(delta)
+				if !gotFirst {
 					spin.SetLabel("thinking…")
+					spin.SetPreview(reasonBuf.String())
 				}
 			},
 			OnText: func(delta string) {
 				if !gotFirst {
 					gotFirst = true
 					spin.Stop()
+					flushThought()
 				}
 				sr.Write(delta)
 			},
 			OnToolStart: func(_ int, name string) {
 				if !gotFirst {
 					spin.SetLabel("preparing " + name + "…")
+					spin.SetPreview("")
 				}
 			},
 		})
 		spin.Stop()
+		flushThought()
 		sr.Finish()
 
 		if err != nil {
@@ -163,7 +186,6 @@ func (a *Agent) RunTurn(ctx context.Context, userText string) error {
 			Currency:         cur,
 		}
 		if stepUsage.InputTokens == 0 {
-			// Fallback estimate when a gateway omits usage on stream.
 			stepUsage.InputTokens = rctx.EstimateWireTokens(system, toolDefs, wire)
 		}
 		turnUsage.Add(stepUsage)
@@ -193,18 +215,20 @@ func (a *Agent) RunTurn(ctx context.Context, userText string) error {
 
 		if len(res.ToolCalls) == 0 {
 			if res.FinishReason == "length" {
-				a.UI.PrintWarn("reply hit max_output limit — send 'continue' if needed")
+				a.UI.PrintWarn("reply hit max_output — send 'continue' if needed")
 			}
 			break
 		}
 
 		for _, tc := range res.ToolCalls {
 			if ctx.Err() != nil {
-				a.UI.PrintWarn("cancelled before tool " + tc.Function.Name)
+				a.UI.PrintWarn("cancelled before " + tc.Function.Name)
 				break
 			}
+			detail := tools.SummarizeCall(tc.Function.Name, tc.Function.Arguments)
+			live := a.UI.StartTool(tc.Function.Name, detail)
 			tr := a.Tools.Execute(ctx, tc.Function.Name, tc.Function.Arguments)
-			a.UI.PrintTool(tc.Function.Name, tr.Meta, tr.IsError)
+			live.Done(tr.Meta, tr.Preview, tr.IsError)
 			_ = a.Session.AddMessage(session.Message{
 				Role:       "tool",
 				ToolCallID: tc.ID,
@@ -219,10 +243,10 @@ func (a *Agent) RunTurn(ctx context.Context, userText string) error {
 		}
 	}
 
-	a.UI.PrintStatusLine(turnUsage.InputTokens, turnUsage.CachedTokens, turnUsage.OutputTokens, turnUsage.ReasoningTokens, stepsRun, turnUsage.Cost, turnUsage.Currency)
+	a.UI.PrintStatusLine(turnUsage.InputTokens, turnUsage.CachedTokens, turnUsage.OutputTokens, turnUsage.ReasoningTokens, stepsRun, time.Since(turnStart), turnUsage.Cost, turnUsage.Currency)
 	if !a.warned80 && rctx.NeedsCompactWarning(a.Session.LastInput, a.Model.EffectiveContextLimit()) {
 		a.warned80 = true
-		a.UI.PrintWarn(fmt.Sprintf("context at %d%% — run /c to compact", a.ContextPercent()))
+		a.UI.PrintWarn(fmt.Sprintf("context at %d%% — run /compact to shrink", a.ContextPercent()))
 	}
 	return nil
 }
@@ -241,7 +265,8 @@ func (a *Agent) Compact(ctx context.Context) error {
 	})
 	wire = append(wire, provider.WireMessage{Role: "user", Content: rctx.CompactPrompt})
 
-	spin := a.UI.StartSpinner("compacting with " + model.DisplayName() + "…")
+	started := time.Now()
+	spin := a.UI.StartSpinner("compacting · " + model.DisplayName())
 	res, err := a.Client.StreamChat(ctx, provider.Request{
 		Provider:  prov,
 		Model:     model,
@@ -273,7 +298,7 @@ func (a *Agent) Compact(ctx context.Context) error {
 		return err
 	}
 	a.warned80 = false
-	a.UI.PrintOK("compacted (" + ui.FormatTokens(rctx.EstimateTokens(summary)) + " est tok)")
-	a.UI.PrintStatusLine(res.Usage.InputTokens, res.Usage.CachedTokens, res.Usage.OutputTokens, res.Usage.ReasoningTokens, 1, cost, cur)
+	a.UI.PrintOK("compacted (~" + ui.FormatTokens(rctx.EstimateTokens(summary)) + " tok)")
+	a.UI.PrintStatusLine(res.Usage.InputTokens, res.Usage.CachedTokens, res.Usage.OutputTokens, res.Usage.ReasoningTokens, 1, time.Since(started), cost, cur)
 	return nil
 }

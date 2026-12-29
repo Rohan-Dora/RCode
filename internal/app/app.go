@@ -2,15 +2,14 @@ package app
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +23,59 @@ import (
 	"github.com/Rohan-Dora/RCode/internal/tools"
 	"github.com/Rohan-Dora/RCode/internal/ui"
 )
+
+var slashCommands = []ui.SlashCmd{
+	{Name: "/clear", Aliases: []string{"/cls", "/new", "/n"}, Desc: "Clear screen & start new chat"},
+	{Name: "/resume", Aliases: []string{"/s", "/sessions"}, Desc: "Browse & search chat history"},
+	{Name: "/model", Aliases: []string{"/m"}, Desc: "Search & switch model (live)"},
+	{Name: "/compact", Aliases: []string{"/c"}, Desc: "Compact conversation history"},
+	{Name: "/usage", Aliases: []string{"/u", "/cost"}, Desc: "Tokens, cache-hit & cost"},
+	{Name: "/mode", Aliases: []string{"/p"}, Desc: "Cycle ask / auto / plan"},
+	{Name: "/diff", Aliases: []string{"/d"}, Desc: "Show git diff summary"},
+	{Name: "/undo", Aliases: []string{"/r"}, Desc: "Undo last file edit"},
+	{Name: "/cache", Aliases: []string{"/k"}, Desc: "Toggle prompt cache mode"},
+	{Name: "/budget", Aliases: []string{"/b"}, Desc: "Set session token budget"},
+	{Name: "/paste", Desc: "Multi-line paste input"},
+	{Name: "/copy", Desc: "Copy last reply (Termux)"},
+	{Name: "/setup", Desc: "API & Velona setup wizard"},
+	{Name: "/help", Aliases: []string{"/?", "/h"}, Desc: "Show commands"},
+	{Name: "/quit", Aliases: []string{"/q", "/exit"}, Desc: "Exit RCode"},
+}
+
+type modelCache struct {
+	mu    sync.Mutex
+	lists map[string][]string
+}
+
+func newModelCache() *modelCache {
+	return &modelCache{lists: map[string][]string{}}
+}
+
+func (mc *modelCache) get(provName string, p config.ProviderConfig, client *provider.Client, u *ui.UI) []string {
+	key := provName + "|" + p.BaseURL
+	mc.mu.Lock()
+	if cached, ok := mc.lists[key]; ok {
+		mc.mu.Unlock()
+		return cached
+	}
+	mc.mu.Unlock()
+	if config.ResolveAPIKey(p) == "" {
+		return nil
+	}
+	spin := u.StartSpinner("fetching models from " + provName + "…")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ids, err := client.ListModels(ctx, p)
+	cancel()
+	spin.Stop()
+	if err != nil || len(ids) == 0 {
+		return nil
+	}
+	sort.Strings(ids)
+	mc.mu.Lock()
+	mc.lists[key] = ids
+	mc.mu.Unlock()
+	return ids
+}
 
 func Run(args []string) int {
 	u := ui.New(os.Stdin, os.Stdout)
@@ -113,14 +165,7 @@ func Run(args []string) int {
 		if *autoYes {
 			return tools.DecisionAllow
 		}
-		fmt.Fprintln(u.Out)
-		fmt.Fprintf(u.Out, "  %s %s\n", u.Amber("?"), u.Bold(req.Title))
-		if req.Tool == "shell" {
-			fmt.Fprintf(u.Out, "    %s\n", u.Accent(ui.TruncRunes(req.Detail, max(20, u.Width()-6))))
-		} else if req.Preview != "" {
-			u.PrintDiffPreview(req.Preview)
-		}
-		choice := u.ReadChoice(u.Dim("  [y] Yes  [a] Always  [n] No : "))
+		choice := u.PrintPermissionCard(req.Title, req.Detail, req.Preview)
 		switch choice {
 		case "y", "yes":
 			return tools.DecisionAllow
@@ -134,6 +179,7 @@ func Run(args []string) int {
 	client := provider.NewClient()
 	runner := tools.NewRunner(cwd, cfg.Mode, cfg.ToolMaxBytes, cfg.ToolMaxLines, cfg.ShellTimeoutSec, sess, askFn)
 	ag := agent.New(&cfg, client, sess, runner, u, model, prov)
+	mc := newModelCache()
 
 	// One-shot mode (-p or trailing positional prompt).
 	oneShot := strings.TrimSpace(*promptFlag)
@@ -153,18 +199,23 @@ func Run(args []string) int {
 		return 0
 	}
 
-	// Interactive mobile-first REPL.
+	// Interactive animated mobile-first REPL.
 	if !exists {
 		u.PrintInfo("first run? type /setup to configure velona.in or any OpenAI-compatible API")
 	}
-	u.PrintHeader(config.Version, model.DisplayName(), cwd, cfg.Mode, prov.EffectiveCacheFormat())
-	if config.ResolveAPIKey(prov) == "" {
-		u.PrintWarn("no API key set (" + envLabel(prov) + ") — run /setup")
+	u.PrintHeader(config.Version, ag.Model.DisplayName(), cwd, ag.Tools.Mode, ag.Provider.EffectiveCacheFormat(), ag.ContextPercent())
+	if config.ResolveAPIKey(ag.Provider) == "" {
+		u.PrintWarn("no API key set (" + envLabel(ag.Provider) + ") — run /setup")
 	}
 
+	// Replay preview when launched directly with -resume <id>.
+	if *resumeFlag != "" && len(sess.Messages) > 0 {
+		replayRecent(u, sess)
+	}
+
+	composer := ui.NewComposer(u, slashCommands)
 	var mu sync.Mutex
 	var activeCancel context.CancelFunc
-	var lastCtrlC time.Time
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
@@ -174,36 +225,26 @@ func Run(args []string) int {
 			c := activeCancel
 			mu.Unlock()
 			if c != nil {
-				lastCtrlC = time.Time{}
 				c()
 				continue
 			}
-			now := time.Now()
-			if now.Sub(lastCtrlC) < 1500*time.Millisecond {
-				fmt.Fprintln(u.Out)
-				os.Exit(0)
-			}
-			lastCtrlC = now
-			fmt.Fprintln(u.Out, u.Dim("\n  press Ctrl+C again or /q to exit"))
+			fmt.Fprint(u.Out, "\033[?25h\n")
+			os.Exit(0)
 		}
 	}()
 
 	for {
-		line, err := u.ReadInput(ag.Tools.Mode, ag.ContextPercent())
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				fmt.Fprintln(u.Out)
-				return 0
-			}
-			u.PrintError(err.Error())
-			return 1
+		res := composer.Read(ag.Tools.Mode, ag.Model.DisplayName(), ag.ContextPercent())
+		if res.Quit {
+			u.PrintInfo("bye")
+			return 0
 		}
-		trimmed := strings.TrimSpace(line)
+		trimmed := strings.TrimSpace(res.Text)
 		if trimmed == "" {
 			continue
 		}
 		if strings.HasPrefix(trimmed, "/") || trimmed == "exit" || trimmed == "quit" {
-			quit := handleCommand(trimmed, u, ag, &cfg, dataDir, &mu, &activeCancel)
+			quit := handleCommand(trimmed, u, ag, &cfg, dataDir, mc, &mu, &activeCancel)
 			if quit {
 				return 0
 			}
@@ -232,14 +273,7 @@ func envLabel(p config.ProviderConfig) string {
 	return "VELONA_API_KEY"
 }
 
-func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func handleCommand(raw string, u *ui.UI, ag *agent.Agent, cfg *config.Config, dataDir string, mu *sync.Mutex, activeCancel *context.CancelFunc) bool {
+func handleCommand(raw string, u *ui.UI, ag *agent.Agent, cfg *config.Config, dataDir string, mc *modelCache, mu *sync.Mutex, activeCancel *context.CancelFunc) bool {
 	parts := strings.Fields(raw)
 	cmd := strings.ToLower(parts[0])
 	arg := ""
@@ -255,8 +289,25 @@ func handleCommand(raw string, u *ui.UI, ag *agent.Agent, cfg *config.Config, da
 	case "/help", "/?", "/h":
 		printMobileHelp(u)
 
+	case "/clear", "/cls", "/n", "/new":
+		s, err := session.Create(dataDir, ag.Tools.Cwd, ag.Model.ID)
+		if err != nil {
+			u.PrintError(err.Error())
+			return false
+		}
+		ag.Session = s
+		ag.Tools.Session = s
+		ag.LastReply = ""
+		ag.ResetWarnings()
+		u.ClearScreen()
+		u.PrintHeader(config.Version, ag.Model.DisplayName(), ag.Tools.Cwd, ag.Tools.Mode, ag.Provider.EffectiveCacheFormat(), 0)
+		u.PrintOK("started a fresh chat")
+
+	case "/resume", "/s", "/sessions":
+		switchSession(u, ag, cfg, dataDir, arg)
+
 	case "/m", "/model":
-		switchModel(u, ag, cfg, arg)
+		switchModel(u, ag, cfg, mc, arg)
 
 	case "/p", "/mode":
 		switchMode(u, ag, cfg, arg)
@@ -288,25 +339,11 @@ func handleCommand(raw string, u *ui.UI, ag *agent.Agent, cfg *config.Config, da
 	case "/d", "/diff":
 		showGitDiff(u, ag.Tools.Cwd)
 
-	case "/n", "/new":
-		s, err := session.Create(dataDir, ag.Tools.Cwd, ag.Model.ID)
-		if err != nil {
-			u.PrintError(err.Error())
-		} else {
-			ag.Session = s
-			ag.Tools.Session = s
-			ag.LastReply = ""
-			u.PrintOK("new session started")
-		}
-
-	case "/s", "/sessions":
-		switchSession(u, ag, cfg, dataDir)
-
 	case "/k", "/cache":
 		toggleCache(u, ag, cfg, arg)
 
 	case "/b", "/budget":
-		handleBudget(u, cfg, ag, arg)
+		handleBudget(u, cfg, arg)
 
 	case "/copy":
 		copyLastReply(u, ag.LastReply)
@@ -347,7 +384,7 @@ func handleCommand(raw string, u *ui.UI, ag *agent.Agent, cfg *config.Config, da
 		}
 
 	default:
-		u.PrintWarn("unknown command: " + cmd + " (try /help)")
+		u.PrintWarn("unknown command: " + cmd + " (type / for menu)")
 	}
 	return false
 }
@@ -355,42 +392,14 @@ func handleCommand(raw string, u *ui.UI, ag *agent.Agent, cfg *config.Config, da
 func printMobileHelp(u *ui.UI) {
 	fmt.Fprintln(u.Out)
 	fmt.Fprintln(u.Out, u.Rule("commands"))
-	if u.Width() >= 54 {
-		lines := []string{
-			"/m  model picker        /p  mode (ask/auto/plan)",
-			"/c  compact history     /u  tokens & cost",
-			"/d  git diff            /r  undo last edit",
-			"/n  new session         /s  resume session",
-			"/k  cache mode          /b  token budget",
-			"/paste  multi-line      /copy  clipboard",
-			"/setup  API wizard      /q  quit",
-			"Tip: end a line with \\ for next line.",
+	for _, c := range slashCommands {
+		name := c.Name
+		if len(c.Aliases) > 0 {
+			name += " " + u.Dim("("+c.Aliases[0]+")")
 		}
-		for _, l := range lines {
-			fmt.Fprintln(u.Out, "  "+u.Dim(l))
-		}
-		return
+		fmt.Fprintf(u.Out, "  %s  %s\n", u.Accent(name), u.Dim(c.Desc))
 	}
-	narrow := []string{
-		"/m  model picker",
-		"/p  mode (ask/auto/plan)",
-		"/c  compact history",
-		"/u  tokens & cost",
-		"/d  git diff",
-		"/r  undo last edit",
-		"/n  new session",
-		"/s  resume session",
-		"/k  cache mode",
-		"/b  token budget",
-		"/paste  multi-line input",
-		"/copy   copy last reply",
-		"/setup  API wizard",
-		"/q  quit",
-		"Tip: end line with \\ for newline",
-	}
-	for _, l := range narrow {
-		fmt.Fprintln(u.Out, "  "+u.Dim(l))
-	}
+	fmt.Fprintln(u.Out, "  "+u.Dim("Tips: type / for live menu · ↑↓ move · \\ newline"))
 }
 
 func printCLIHelp(u *ui.UI) {
@@ -412,7 +421,7 @@ Flags:
 `, config.Version)
 }
 
-func switchModel(u *ui.UI, ag *agent.Agent, cfg *config.Config, arg string) {
+func switchModel(u *ui.UI, ag *agent.Agent, cfg *config.Config, mc *modelCache, arg string) {
 	if arg != "" {
 		m, p, err := cfg.FindModel(arg)
 		if err != nil {
@@ -424,20 +433,58 @@ func switchModel(u *ui.UI, ag *agent.Agent, cfg *config.Config, arg string) {
 		u.PrintOK("model → " + m.DisplayName())
 		return
 	}
-	items := make([]string, 0, len(cfg.Models)+1)
+
+	seen := map[string]bool{}
+	var items []ui.SelectItem
+	var refs []config.ModelConfig
+
+	// Configured models first.
 	for _, m := range cfg.Models {
-		mark := ""
-		if m.ID == ag.Model.ID {
-			mark = " *"
+		key := m.Provider + "/" + m.ID
+		if seen[key] {
+			continue
 		}
-		items = append(items, fmt.Sprintf("%s (%s, %dk)%s", m.DisplayName(), m.Provider, m.EffectiveContextLimit()/1000, mark))
+		seen[key] = true
+		mark := ""
+		if m.ID == ag.Model.ID && m.Provider == ag.Model.Provider {
+			mark = " ★"
+		}
+		items = append(items, ui.SelectItem{
+			Label:  m.DisplayName() + mark,
+			Detail: fmt.Sprintf("%s · %dk", m.Provider, m.EffectiveContextLimit()/1000),
+			Search: m.ID + " " + m.Alias + " " + m.Provider,
+		})
+		refs = append(refs, m)
 	}
-	items = append(items, "Enter custom model ID…")
-	idx, ok := u.Select("Select model", items)
+
+	// Merge live models from active provider (e.g. all 300+ Velona models) for instant fuzzy search!
+	live := mc.get(ag.Model.Provider, ag.Provider, ag.Client, u)
+	for _, id := range live {
+		key := ag.Model.Provider + "/" + id
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		items = append(items, ui.SelectItem{
+			Label:  id,
+			Detail: ag.Model.Provider,
+			Search: id + " " + ag.Model.Provider,
+		})
+		refs = append(refs, config.ModelConfig{
+			ID:           id,
+			Provider:     ag.Model.Provider,
+			ContextLimit: config.DefaultContextLimit,
+			MaxOutput:    config.DefaultMaxOutput,
+			Currency:     ag.Model.EffectiveCurrency(),
+		})
+	}
+
+	items = append(items, ui.SelectItem{Label: "Custom model ID…", Detail: "manual"})
+	idx, ok := u.SelectSearch("Models (type to search)", items, "search e.g. claude, deepseek, qwen…")
 	if !ok {
 		return
 	}
-	if idx == len(cfg.Models) {
+	if idx == len(refs) {
 		id, err := u.AskLine(u.Dim("  Model ID: "))
 		if err != nil || id == "" {
 			return
@@ -452,11 +499,14 @@ func switchModel(u *ui.UI, ag *agent.Agent, cfg *config.Config, arg string) {
 		u.PrintOK("model → " + m.ID)
 		return
 	}
-	m := cfg.Models[idx]
-	p := cfg.Providers[m.Provider]
-	ag.Model, ag.Provider = m, p
-	ag.Session.Meta.Model = m.ID
-	u.PrintOK("model → " + m.DisplayName())
+	chosen := refs[idx]
+	p, okProv := cfg.Providers[chosen.Provider]
+	if !okProv {
+		p = ag.Provider
+	}
+	ag.Model, ag.Provider = chosen, p
+	ag.Session.Meta.Model = chosen.ID
+	u.PrintOK("model → " + chosen.DisplayName())
 }
 
 func switchMode(u *ui.UI, ag *agent.Agent, cfg *config.Config, arg string) {
@@ -471,7 +521,7 @@ func switchMode(u *ui.UI, ag *agent.Agent, cfg *config.Config, arg string) {
 		}
 	}
 	if next != "ask" && next != "auto" && next != "plan" {
-		u.PrintWarn("use /p ask | auto | plan")
+		u.PrintWarn("use /mode ask | auto | plan")
 		return
 	}
 	ag.Tools.Mode = next
@@ -485,12 +535,13 @@ func printUsage(u *ui.UI, ag *agent.Agent) {
 	if t.InputTokens > 0 {
 		hitRate = (t.CachedTokens * 100) / t.InputTokens
 	}
+	pct := ag.ContextPercent()
 	fmt.Fprintln(u.Out)
 	fmt.Fprintln(u.Out, u.Rule("usage"))
-	fmt.Fprintf(u.Out, "  model   : %s (%s)\n", ag.Model.DisplayName(), ag.Provider.BaseURL)
-	fmt.Fprintf(u.Out, "  context : %d%% (%s / %s)\n", ag.ContextPercent(), ui.FormatTokens(ag.Session.LastInput), ui.FormatTokens(ag.Model.EffectiveContextLimit()))
+	fmt.Fprintf(u.Out, "  model   : %s\n", ag.Model.DisplayName())
+	fmt.Fprintf(u.Out, "  context : %s %d%% (%s / %s)\n", u.ProgressBar(pct, 10), pct, ui.FormatTokens(ag.Session.LastInput), ui.FormatTokens(ag.Model.EffectiveContextLimit()))
 	fmt.Fprintf(u.Out, "  input   : %s (cached %s · %d%%)\n", ui.FormatTokens(t.InputTokens), ui.FormatTokens(t.CachedTokens), hitRate)
-	fmt.Fprintf(u.Out, "  output  : %s (reasoning %s)\n", ui.FormatTokens(t.OutputTokens), ui.FormatTokens(t.ReasoningTokens))
+	fmt.Fprintf(u.Out, "  output  : %s (thinking %s)\n", ui.FormatTokens(t.OutputTokens), ui.FormatTokens(t.ReasoningTokens))
 	fmt.Fprintf(u.Out, "  steps   : %d · pruned tools: %d\n", t.Steps, ag.PrunedLast)
 	if cs := ui.FormatCost(t.Cost, ag.Model.EffectiveCurrency()); cs != "" {
 		fmt.Fprintf(u.Out, "  cost    : %s\n", cs)
@@ -518,21 +569,38 @@ func showGitDiff(u *ui.UI, cwd string) {
 	}
 }
 
-func switchSession(u *ui.UI, ag *agent.Agent, cfg *config.Config, dataDir string) {
-	list, err := session.List(dataDir, 15)
+func switchSession(u *ui.UI, ag *agent.Agent, cfg *config.Config, dataDir, arg string) {
+	if arg != "" {
+		loaded, err := session.Load(dataDir, arg)
+		if err != nil {
+			u.PrintError("cannot load session: " + err.Error())
+			return
+		}
+		applySession(u, ag, cfg, loaded)
+		return
+	}
+	list, err := session.List(dataDir, 100)
 	if err != nil || len(list) == 0 {
 		u.PrintInfo("no saved sessions yet")
 		return
 	}
-	items := make([]string, 0, len(list))
+	items := make([]ui.SelectItem, 0, len(list))
 	for _, s := range list {
-		mark := ""
+		title := s.Meta.Title
 		if s.Meta.ID == ag.Session.Meta.ID {
-			mark = " *"
+			title += " ★"
 		}
-		items = append(items, fmt.Sprintf("%s (%d msg, %s tok)%s", s.Meta.Title, s.MsgCount, ui.FormatTokens(s.Totals.TotalTokens()), mark))
+		detail := fmt.Sprintf("%s · %s", ui.RelativeTime(s.Meta.UpdatedAt), ui.FormatTokens(s.Totals.TotalTokens()))
+		if s.Totals.TotalTokens() == 0 {
+			detail = fmt.Sprintf("%s · %dm", ui.RelativeTime(s.Meta.UpdatedAt), s.MsgCount)
+		}
+		items = append(items, ui.SelectItem{
+			Label:  title,
+			Detail: detail,
+			Search: s.Meta.ID + " " + s.Meta.Model + " " + s.Meta.Cwd,
+		})
 	}
-	idx, ok := u.Select("Resume session", items)
+	idx, ok := u.SelectSearch("Resume chat (↑↓ · type search)", items, "search chat title or model…")
 	if !ok {
 		return
 	}
@@ -541,12 +609,46 @@ func switchSession(u *ui.UI, ag *agent.Agent, cfg *config.Config, dataDir string
 		u.PrintError(err.Error())
 		return
 	}
+	applySession(u, ag, cfg, loaded)
+}
+
+func applySession(u *ui.UI, ag *agent.Agent, cfg *config.Config, loaded *session.Session) {
 	ag.Session = loaded
 	ag.Tools.Session = loaded
+	ag.ResetWarnings()
 	if m, p, ferr := cfg.FindModel(loaded.Meta.Model); ferr == nil {
 		ag.Model, ag.Provider = m, p
 	}
+	u.ClearScreen()
+	u.PrintHeader(config.Version, ag.Model.DisplayName(), ag.Tools.Cwd, ag.Tools.Mode, ag.Provider.EffectiveCacheFormat(), ag.ContextPercent())
 	u.PrintOK("resumed: " + loaded.Meta.Title)
+	replayRecent(u, loaded)
+}
+
+func replayRecent(u *ui.UI, s *session.Session) {
+	var shown []session.Message
+	for i := len(s.Messages) - 1; i >= 0 && len(shown) < 4; i-- {
+		m := s.Messages[i]
+		if (m.Role == "user" || m.Role == "assistant") && strings.TrimSpace(m.Content) != "" {
+			shown = append([]session.Message{m}, shown...)
+		}
+	}
+	if len(shown) == 0 {
+		return
+	}
+	fmt.Fprintln(u.Out)
+	fmt.Fprintln(u.Out, u.Rule("recent"))
+	for _, m := range shown {
+		if m.Role == "user" {
+			u.PrintUserBubble(ui.TruncRunes(strings.ReplaceAll(m.Content, "\n", " "), 120))
+			continue
+		}
+		text := strings.TrimSpace(m.Content)
+		if len([]rune(text)) > 240 {
+			text = ui.TruncRunes(text, 240)
+		}
+		fmt.Fprintln(u.Out, "  "+u.Dim(text))
+	}
 }
 
 func toggleCache(u *ui.UI, ag *agent.Agent, cfg *config.Config, arg string) {
@@ -562,7 +664,7 @@ func toggleCache(u *ui.UI, ag *agent.Agent, cfg *config.Config, arg string) {
 		}
 	}
 	if next != "auto" && next != "anthropic" && next != "alibaba" && next != "none" {
-		u.PrintWarn("use /k auto | anthropic | alibaba | none")
+		u.PrintWarn("use /cache auto | anthropic | alibaba | none")
 		return
 	}
 	ag.Provider.CacheFormat = next
@@ -570,14 +672,14 @@ func toggleCache(u *ui.UI, ag *agent.Agent, cfg *config.Config, arg string) {
 	u.PrintOK("cache_format → " + next + " (effective: " + provider.ResolveCacheFormat(next, ag.Model.ID) + ")")
 }
 
-func handleBudget(u *ui.UI, cfg *config.Config, ag *agent.Agent, arg string) {
+func handleBudget(u *ui.UI, cfg *config.Config, arg string) {
 	if arg == "" {
-		u.PrintInfo(fmt.Sprintf("budget: tokens=%d cost=%.2f (use /b 50000 or /b 0)", cfg.SessionBudgetTokens, cfg.SessionBudgetCost))
+		u.PrintInfo(fmt.Sprintf("budget: tokens=%d cost=%.2f (use /budget 50000 or /budget 0)", cfg.SessionBudgetTokens, cfg.SessionBudgetCost))
 		return
 	}
 	n, err := strconv.Atoi(arg)
 	if err != nil || n < 0 {
-		u.PrintWarn("use /b <max_tokens> (0 = unlimited)")
+		u.PrintWarn("use /budget <max_tokens> (0 = unlimited)")
 		return
 	}
 	cfg.SessionBudgetTokens = n
@@ -587,7 +689,6 @@ func handleBudget(u *ui.UI, cfg *config.Config, ag *agent.Agent, arg string) {
 	} else {
 		u.PrintOK("token budget → " + ui.FormatTokens(n))
 	}
-	_ = ag
 }
 
 func copyLastReply(u *ui.UI, reply string) {
@@ -677,14 +778,15 @@ func runSetup(u *ui.UI) int {
 		cancel()
 		spin.Stop()
 		if err == nil && len(models) > 0 {
-			show := models
-			if len(show) > 12 {
-				show = show[:12]
+			sort.Strings(models)
+			items := make([]ui.SelectItem, 0, len(models)+1)
+			for _, id := range models {
+				items = append(items, ui.SelectItem{Label: id, Search: id})
 			}
-			show = append(show, "Enter model ID manually…")
-			mi, mok := u.Select("Pick default model", show)
-			if mok && mi < len(show)-1 {
-				modelID = show[mi]
+			items = append(items, ui.SelectItem{Label: "Enter model ID manually…"})
+			mi, mok := u.SelectSearch("Pick default model", items, "type to search models…")
+			if mok && mi < len(models) {
+				modelID = models[mi]
 			} else {
 				m, _ := u.AskLine(u.Dim("  Model ID: "))
 				if m != "" {

@@ -44,28 +44,32 @@ rcode
 rcode -p "explain main.go in 3 lines"
 ```
 
-## Mobile-First Commands
+## Mobile-First Controls & Commands
 
-| Command | Action |
-|---|---|
-| `/m` | Numbered model picker |
-| `/p` | Cycle mode: `ask` · `auto` · `plan` (read-only) |
-| `/c` | Compact history manually (uses `compact_model` if set) |
-| `/u` | Token, cache-hit %, pruned tools & cost breakdown |
-| `/d` | Compact `git diff --stat` |
-| `/r` | Undo last file edit or delete newly created file |
-| `/n` | Start a new session |
-| `/s` | Resume a saved session |
-| `/k` | Cycle cache format: `auto` · `anthropic` · `alibaba` · `none` |
-| `/b <n>` | Set/show session token budget (`0` = unlimited) |
-| `/paste` | Multi-line input (end with `.` on its own line) |
-| `/copy` | Copy last reply via `termux-clipboard-set` |
-| `/setup` | Re-run API setup wizard |
-| `/help` | Show compact command card |
-| `/q` | Quit |
+- **Live `/` command menu** inside the rounded composer — type `/` to filter, `↑`/`↓` to move, `Tab` to complete, `Enter` to run.
+- **Searchable pickers** for `/model` (searches all live models from Velona + configured models), `/resume`, and `/setup` — type straight away to fuzzy-filter, `↑`/`↓` to move, `Enter` to pick, `Esc` to go back.
+- **OpenCode-style animated UI**: shimmer banner, Knight-Rider bidirectional gradient progress bar, collapsible thinking preview, framed tool cards with icons/timing/inline diffs, and 1-tap approval cards.
 
-- End any line with `\` to continue onto the next line (no `Shift+Enter` needed on mobile).
-- `Ctrl+C` stops the current stream or shell command without exiting (double `Ctrl+C` quits).
+| Command | Alias | Action |
+|---|---|---|
+| `/clear` | `/cls`, `/n` | Clear screen & start a fresh chat |
+| `/resume` | `/s` | Search & browse chat history (`↑`/`↓`), replays recent messages |
+| `/model` | `/m` | Live-search & switch models |
+| `/compact` | `/c` | Compact history manually (uses `compact_model` if set) |
+| `/usage` | `/u` | Token, cache-hit %, context bar & cost breakdown |
+| `/mode` | `/p` | Cycle mode: `ask` · `auto` · `plan` (read-only) |
+| `/diff` | `/d` | Compact `git diff --stat` |
+| `/undo` | `/r` | Undo last file edit or delete newly created file |
+| `/cache` | `/k` | Cycle cache format: `auto` · `anthropic` · `alibaba` · `none` |
+| `/budget` | `/b` | Set/show session token budget (`0` = unlimited) |
+| `/paste` | — | Multi-line input (end with `.` on its own line) |
+| `/copy` | — | Copy last reply via `termux-clipboard-set` |
+| `/setup` | — | Re-run API setup wizard |
+| `/help` | `/?` | Show commands |
+| `/quit` | `/q` | Quit |
+
+- Bracketed paste supported natively; end any line with `\` to add a newline (no `Shift+Enter` needed on mobile).
+- `Ctrl+C` cancels the active stream or clears the current input; double `Ctrl+C` exits cleanly.
 
 ## Config (`~/.config/rcode/config.json`, `0600`)
 
