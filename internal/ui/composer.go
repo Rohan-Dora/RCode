@@ -374,20 +374,20 @@ func (c *Composer) readInteractive(f *os.File, mode, model string, ctxPct int) R
 // 0-based cursor column offset inside the input line.
 func (c *Composer) formatComposer(mode, model string, ctxPct int, buf []rune, cursor, acSel int, ctrlCPending bool, w int) ([]string, int) {
 	// Flat composer: thin rules above and below, "› " prompt, no box.
-	ruleW := max(10, w-3)
+	ruleW := max(10, w-2)
 	rule := c.UI.fgRGB(ColSubtle, strings.Repeat("─", ruleW))
 	inner := ruleW - 2
 
 	// Top rule carries the mode and context % on the right.
 	topRight := fmt.Sprintf(" %d%% ", ctxPct)
 	topLeft := " " + mode + " · " + model + " "
-	topLeft = TruncRunes(topLeft, max(4, ruleW-visualLen(topRight)-1))
-	top := c.UI.fgRGB(ColSubtle, strings.Repeat("─", 1)) + c.UI.fgRGB(ColMuted, topLeft) +
-		c.UI.fgRGB(ColSubtle, strings.Repeat("─", max(1, ruleW-visualLen(topLeft)-visualLen(topRight)))) +
+	topLeft = TruncRunes(topLeft, max(4, ruleW-visualLen(topRight)-2))
+	dashN := max(1, ruleW-1-visualLen(topLeft)-visualLen(topRight))
+	top := " " + c.UI.fgRGB(ColSubtle, "─") + c.UI.fgRGB(ColMuted, topLeft) +
+		c.UI.fgRGB(ColSubtle, strings.Repeat("─", dashN)) +
 		c.UI.fgRGB(ColMuted, topRight)
-	top = " " + top
 
-	// Input row: "  › <inputCell>" with a 4-column prefix.
+	// Input row: "  › <inputCell>" with a 4-column prefix, total width == 1 + ruleW == w-1.
 	textStr := string(buf)
 	displayRunes := buf
 	isMulti := strings.Contains(textStr, "\n")
@@ -396,7 +396,7 @@ func (c *Composer) formatComposer(mode, model string, ctxPct int, buf []rune, cu
 		first := lines[0]
 		displayRunes = []rune(fmt.Sprintf("%s [+%dL]", TruncRunes(first, max(6, inner-11)), len(lines)-1))
 	}
-	inputW := max(8, inner-2)
+	inputW := max(8, ruleW-3)
 	viewStart := 0
 	if !isMulti && len(displayRunes) > inputW {
 		if cursor > inputW-1 {
