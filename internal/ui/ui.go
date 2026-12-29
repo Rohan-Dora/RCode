@@ -197,6 +197,18 @@ func (u *UI) renderShimmerLogo(phase float64) string {
 	return b.String()
 }
 
+// boxInner guarantees " " + "│ " + inner + " │" == inner+5 <= w-1 so borders never wrap on mobile.
+func boxInner(w, maxInner int) int {
+	inner := w - 6
+	if inner > maxInner {
+		inner = maxInner
+	}
+	if inner < 16 {
+		inner = 16
+	}
+	return inner
+}
+
 // PrintHeader renders an animated OpenCode-style geometric banner + compact session card.
 func (u *UI) PrintHeader(version, model, cwd, mode, cacheFmt string, ctxPct int) {
 	w := u.Width()
@@ -229,37 +241,27 @@ func (u *UI) PrintHeader(version, model, cwd, mode, cacheFmt string, ctxPct int)
 		fmt.Fprintln(u.Out, "  "+u.boldRGB(ColAccent, "◆ RCode"))
 	}
 
-	// Clean rounded metadata card matching mobile width.
-	inner := w - 4
-	if inner < 20 {
-		inner = 20
-	}
-	if inner > 64 {
-		inner = 64
-	}
+	// Clean rounded metadata card strictly <= w-1 columns wide.
+	inner := boxInner(w, 64)
 	line1Left := u.boldRGB(ColText, version) + " " + u.fgRGB(ColSubtle, "·") + " " + u.modeBadge(mode)
 	line1Right := u.fgRGB(ColMuted, "cache:"+cacheFmt)
 	gap1 := inner - visualLen(line1Left) - visualLen(line1Right)
 	if gap1 < 1 {
-		line1 := TruncRunes(stripANSI(line1Left), inner)
-		line1Left = line1
+		line1Left = u.boldRGB(ColText, TruncRunes(stripANSI(line1Left), inner))
 		line1Right = ""
-		gap1 = inner - visualLen(line1Left)
+		gap1 = max(0, inner-visualLen(line1Left))
 	}
 	row1 := line1Left + strings.Repeat(" ", gap1) + line1Right
 
 	bar := u.ProgressBar(ctxPct, 6)
 	right2 := bar + " " + u.fgRGB(ColMuted, fmt.Sprintf("%d%%", ctxPct))
-	left2Max := inner - visualLen(right2) - 2
+	left2Max := inner - visualLen(right2) - 1
 	if left2Max < 8 {
 		left2Max = inner
 		right2 = ""
 	}
 	left2 := u.fgRGB(ColAccent, "●") + " " + u.fgRGB(ColText, TruncRunes(model, left2Max-2))
-	gap2 := inner - visualLen(left2) - visualLen(right2)
-	if gap2 < 0 {
-		gap2 = 0
-	}
+	gap2 := max(0, inner-visualLen(left2)-visualLen(right2))
 	row2 := left2 + strings.Repeat(" ", gap2) + right2
 	row3 := padRightVisual(u.fgRGB(ColMuted, TruncRunes(shortCwd, inner)), inner)
 
@@ -268,7 +270,7 @@ func (u *UI) PrintHeader(version, model, cwd, mode, cacheFmt string, ctxPct int)
 	fmt.Fprintln(u.Out, " "+u.fgRGB(ColSubtle, "│ ")+row2+u.fgRGB(ColSubtle, " │"))
 	fmt.Fprintln(u.Out, " "+u.fgRGB(ColSubtle, "│ ")+row3+u.fgRGB(ColSubtle, " │"))
 	fmt.Fprintln(u.Out, " "+u.fgRGB(ColSubtle, "╰"+strings.Repeat("─", inner+2)+"╯"))
-	fmt.Fprintln(u.Out, "  "+u.fgRGB(ColMuted, "type ")+u.fgRGB(ColAccent, "/")+u.fgRGB(ColMuted, " for cmds · ")+u.fgRGB(ColMuted, "/resume · /clear"))
+	fmt.Fprintln(u.Out, "  "+u.fgRGB(ColMuted, TruncRunes("type / for cmds · /resume · /clear", max(16, w-3))))
 }
 
 func stripANSI(s string) string {
@@ -301,20 +303,18 @@ func (u *UI) modeBadge(mode string) string {
 	}
 }
 
+// PrintUserBubble prints a clean left-accented user message strictly within w-1 cols.
 func (u *UI) PrintUserBubble(text string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	w := u.Width()
-	maxW := w - 4
-	if maxW < 14 {
-		maxW = 14
-	}
+	maxW := max(12, w-4)
 	fmt.Fprintln(u.Out)
 	bar := u.boldRGB(ColAccent, "┃")
 	for _, raw := range strings.Split(text, "\n") {
 		for _, line := range wrapLine(raw, maxW) {
 			if u.TrueColor {
-				fmt.Fprintln(u.Out, bar+u.fgBgRGB(ColText, ColSurface, " "+padRightVisual(line, min(maxW, w-4))+" "))
+				fmt.Fprintln(u.Out, bar+u.fgBgRGB(ColText, ColSurface, " "+padRightVisual(line, maxW)+" "))
 			} else {
 				fmt.Fprintln(u.Out, bar+" "+line)
 			}
@@ -568,18 +568,20 @@ func (u *UI) PrintDiffPreview(preview string) {
 	}
 }
 
-// PrintPermissionCard renders a sleek mobile-friendly approval box.
+// PrintPermissionCard renders a sleek mobile-friendly approval box strictly <= w-1 cols.
 func (u *UI) PrintPermissionCard(title, detail, preview string) string {
+	u.renderPermissionBox(title, detail, preview)
+	btn := fmt.Sprintf("  %s Yes  %s Always  %s No : ", u.boldRGB(ColMint, "[y]"), u.boldRGB(ColAmber, "[a]"), u.boldRGB(ColCoral, "[n]"))
+	return u.ReadChoice(btn)
+}
+
+func (u *UI) renderPermissionBox(title, detail, preview string) {
 	w := u.Width()
-	inner := w - 6
-	if inner < 20 {
-		inner = 20
-	}
-	if inner > 64 {
-		inner = 64
-	}
+	inner := boxInner(w, 64)
+	tTitle := TruncRunes(title, max(8, inner-1))
+	dashN := max(1, inner+2-visualLen(" "+tTitle+" "))
 	fmt.Fprintln(u.Out)
-	fmt.Fprintln(u.Out, " "+u.fgRGB(ColAmber, "╭─ "+TruncRunes(title, inner-1)+" "+strings.Repeat("─", max(1, inner-visualLen(TruncRunes(title, inner-1))-1))+"╮"))
+	fmt.Fprintln(u.Out, " "+u.fgRGB(ColAmber, "╭")+" "+u.boldRGB(ColAmber, tTitle)+" "+u.fgRGB(ColAmber, strings.Repeat("─", dashN)+"╮"))
 	if preview != "" {
 		lines := strings.Split(preview, "\n")
 		if len(lines) > 10 {
@@ -601,8 +603,6 @@ func (u *UI) PrintPermissionCard(title, detail, preview string) string {
 		}
 	}
 	fmt.Fprintln(u.Out, " "+u.fgRGB(ColAmber, "╰"+strings.Repeat("─", inner+2)+"╯"))
-	btn := fmt.Sprintf("  %s Yes  %s Always  %s No : ", u.boldRGB(ColMint, "[y]"), u.boldRGB(ColAmber, "[a]"), u.boldRGB(ColCoral, "[n]"))
-	return u.ReadChoice(btn)
 }
 
 // ReadPaste reads multi-line input until a line containing only ".".
@@ -795,13 +795,7 @@ func (u *UI) selectSearchInteractive(f *os.File, title string, items []SelectIte
 	draw := func() {
 		clear()
 		w := u.Width()
-		inner := w - 4
-		if inner < 20 {
-			inner = 20
-		}
-		if inner > 72 {
-			inner = 72
-		}
+		inner := boxInner(w, 72)
 		matches := filterSelectItems(items, string(query))
 		if sel >= len(matches) {
 			sel = 0
@@ -821,19 +815,20 @@ func (u *UI) selectSearchInteractive(f *os.File, title string, items []SelectIte
 		}
 
 		countTag := fmt.Sprintf(" %d/%d ", len(matches), len(items))
-		titleTrim := TruncRunes(title, max(8, inner-len(countTag)-3))
-		dashN := max(1, inner+2-len([]rune(titleTrim))-len([]rune(countTag))-2)
-		fmt.Fprintln(u.Out, " "+u.fgRGB(ColAccent, "╭─ ")+u.boldRGB(ColText, titleTrim)+u.fgRGB(ColAccent, " "+strings.Repeat("─", dashN))+u.fgRGB(ColMuted, countTag)+u.fgRGB(ColAccent, "╮"))
+		titleTrim := TruncRunes(title, max(8, inner-visualLen(countTag)-1))
+		topLeft := " " + titleTrim + " "
+		dashN := max(1, (inner+2)-visualLen(topLeft)-visualLen(countTag))
+		fmt.Fprintln(u.Out, " "+u.fgRGB(ColAccent, "╭")+" "+u.boldRGB(ColText, titleTrim)+" "+u.fgRGB(ColAccent, strings.Repeat("─", dashN))+u.fgRGB(ColMuted, countTag)+u.fgRGB(ColAccent, "╮"))
 		lines := 1
 
-		// Search input row
+		// Search input row (use unambiguous 1-col '▸' glyph).
 		var qView string
 		if len(query) == 0 {
-			qView = padRightVisual(u.fgRGB(ColSubtle, TruncRunes(placeholder, inner-3)), inner-3)
+			qView = padRightVisual(u.fgRGB(ColSubtle, TruncRunes(placeholder, inner-2)), inner-2)
 		} else {
-			qView = padRightVisual(u.fgRGB(ColText, TruncRunes(string(query), inner-3)), inner-3)
+			qView = padRightVisual(u.fgRGB(ColText, TruncRunes(string(query), inner-2)), inner-2)
 		}
-		fmt.Fprintln(u.Out, " "+u.fgRGB(ColAccent, "│ ")+u.fgRGB(ColAccent, "⌕ ")+" "+qView+u.fgRGB(ColAccent, " │"))
+		fmt.Fprintln(u.Out, " "+u.fgRGB(ColAccent, "│ ")+u.fgRGB(ColAccent, "▸ ")+qView+u.fgRGB(ColAccent, " │"))
 		lines++
 		fmt.Fprintln(u.Out, " "+u.fgRGB(ColSubtle, "├"+strings.Repeat("─", inner+2)+"┤"))
 		lines++
@@ -1149,29 +1144,50 @@ func (r *StreamRenderer) flushLine(withNL bool) {
 	trimmed := strings.TrimSpace(line)
 	if strings.HasPrefix(trimmed, "```") {
 		r.inCode = !r.inCode
+		w := min(56, max(18, r.ui.Width()-4))
 		if r.inCode {
 			lang := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
 			if lang == "" {
 				lang = "code"
 			}
-			w := min(48, max(20, r.ui.Width()-4))
-			dashes := max(2, w-len(lang)-4)
+			dashes := max(2, w-visualLen(lang)-5)
 			fmt.Fprint(r.ui.Out, r.ui.fgRGB(ColSubtle, "  ╭─ ")+r.ui.fgRGB(ColAccent, lang)+r.ui.fgRGB(ColSubtle, " "+strings.Repeat("─", dashes)))
 		} else {
-			w := min(48, max(20, r.ui.Width()-4))
-			fmt.Fprint(r.ui.Out, r.ui.fgRGB(ColSubtle, "  ╰"+strings.Repeat("─", w-1)))
+			fmt.Fprint(r.ui.Out, r.ui.fgRGB(ColSubtle, "  ╰"+strings.Repeat("─", max(2, w-2))))
 		}
 	} else if r.inCode {
 		fmt.Fprint(r.ui.Out, r.ui.fgRGB(ColSubtle, "  │ ")+r.styleCodeLine(line))
 	} else if strings.HasPrefix(line, "#") {
 		heading := strings.TrimLeft(line, "# ")
-		fmt.Fprint(r.ui.Out, "  "+r.ui.boldRGB(ColAccent, heading))
+		maxW := max(16, r.ui.Width()-3)
+		wrapped := wrapLine(heading, maxW)
+		for i, wl := range wrapped {
+			if i > 0 {
+				fmt.Fprintln(r.ui.Out)
+			}
+			fmt.Fprint(r.ui.Out, "  "+r.ui.boldRGB(ColAccent, wl))
+		}
 	} else if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
 		indent := line[:len(line)-len(strings.TrimLeft(line, " "))]
 		body := strings.TrimSpace(trimmed[2:])
-		fmt.Fprint(r.ui.Out, "  "+indent+r.ui.fgRGB(ColAccent, "• ")+r.styleInline(body))
+		maxW := max(14, r.ui.Width()-5-len(indent))
+		wrapped := wrapLine(body, maxW)
+		for i, wl := range wrapped {
+			if i > 0 {
+				fmt.Fprint(r.ui.Out, "\n    "+indent+r.ui.styleInline(wl))
+			} else {
+				fmt.Fprint(r.ui.Out, "  "+indent+r.ui.fgRGB(ColAccent, "• ")+r.ui.styleInline(wl))
+			}
+		}
 	} else {
-		fmt.Fprint(r.ui.Out, "  "+r.styleInline(line))
+		maxW := max(16, r.ui.Width()-3)
+		wrapped := wrapLine(line, maxW)
+		for i, wl := range wrapped {
+			if i > 0 {
+				fmt.Fprintln(r.ui.Out)
+			}
+			fmt.Fprint(r.ui.Out, "  "+r.styleInline(wl))
+		}
 	}
 	if withNL {
 		fmt.Fprintln(r.ui.Out)

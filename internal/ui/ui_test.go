@@ -2,6 +2,8 @@ package ui
 
 import (
 	"bytes"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -74,5 +76,59 @@ func TestVisualLenAndRelativeTime(t *testing.T) {
 	}
 	if RelativeTime(time.Now().Unix()) != "now" {
 		t.Fatalf("expected now, got %q", RelativeTime(time.Now().Unix()))
+	}
+}
+
+func TestBoxWidthsNeverExceedTerminal(t *testing.T) {
+	widths := []int{32, 36, 40, 42, 48, 60, 80}
+	for _, w := range widths {
+		os.Setenv("COLUMNS", strconv.Itoa(w))
+		var buf bytes.Buffer
+		u := New(strings.NewReader(""), &buf)
+		u.Color = true
+		u.TrueColor = true
+		u.IsTTY = false // skip shimmer sleep
+
+		u.PrintHeader("v0.2.1", "anthropic/claude-haiku-5.5", "/storage/emulated/0/RCode", "ask", "auto", 12)
+		u.PrintUserBubble("Hi! Fix the wrapping bug in Termux composer right now please.")
+		u.renderPermissionBox("Edit internal/ui/composer.go?", "internal/ui/composer.go", "- old line that is quite long for mobile\n+ new line that is quite long for mobile")
+		for _, line := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
+			if vl := visualLen(line); vl > w-1 {
+				t.Errorf("width=%d overflowed (visualLen=%d): %q", w, vl, stripANSI(line))
+			}
+		}
+
+		c := NewComposer(u, []SlashCmd{
+			{Name: "/clear", Desc: "Clear screen & start new chat"},
+			{Name: "/resume", Desc: "Browse & search chat history"},
+		})
+		for _, input := range []string{"", "Hi", "/c"} {
+			lines, _ := c.formatComposer("ask", "anthropic/claude-haiku-5.5", 1, []rune(input), len([]rune(input)), 0, false, w)
+			for _, line := range lines {
+				if vl := visualLen(line); vl > w-1 {
+					t.Errorf("composer width=%d input=%q overflowed (visualLen=%d): %q", w, input, vl, stripANSI(line))
+				}
+			}
+			// Top, input, and bottom box borders must align to exact same column width.
+			if visualLen(lines[0]) != visualLen(lines[1]) || visualLen(lines[1]) != visualLen(lines[2]) {
+				t.Errorf("composer width=%d border mismatch: top=%d mid=%d bot=%d", w, visualLen(lines[0]), visualLen(lines[1]), visualLen(lines[2]))
+			}
+		}
+	}
+	os.Unsetenv("COLUMNS")
+}
+
+func TestStreamRendererWordWrap(t *testing.T) {
+	os.Setenv("COLUMNS", "42")
+	defer os.Unsetenv("COLUMNS")
+	var buf bytes.Buffer
+	u := New(strings.NewReader(""), &buf)
+	u.Color = false
+	sr := u.NewStreamRenderer()
+	sr.Write("Hi! What would you like to work on? I can search, read, edit, or run commands in your home directory.\n")
+	sr.Finish()
+	out := buf.String()
+	if !strings.Contains(out, "read,") {
+		t.Fatalf("expected 'read,' unbroken on one line, got:\n%s", out)
 	}
 }

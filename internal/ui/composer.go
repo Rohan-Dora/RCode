@@ -136,131 +136,24 @@ func (c *Composer) readInteractive(f *os.File, mode, model string, ctxPct int) R
 		cursorLineOffset = 0
 	}
 
+	// renderBox builds the composer frame strictly <= w-1 cols so Termux never wraps borders.
 	draw := func() {
 		clearRendered()
 		w := c.UI.Width()
-		inner := w - 4
-		if inner < 20 {
-			inner = 20
-		}
-		if inner > 76 {
-			inner = 76
-		}
-		borderCol := ColSubtle
-		if mode == "auto" {
-			borderCol = ColAmber
-		} else if mode == "plan" {
-			borderCol = ColIndigo
-		}
-
-		// Top border with mode pill + model + context %.
-		leftTitle := " " + mode + " · " + TruncRunes(model, max(8, inner-18)) + " "
-		rightTitle := fmt.Sprintf(" %d%% ", ctxPct)
-		dashLen := inner + 2 - len([]rune(leftTitle)) - len([]rune(rightTitle))
-		if dashLen < 1 {
-			rightTitle = fmt.Sprintf("%d%%", ctxPct)
-			leftTitle = " " + mode + " "
-			dashLen = max(1, inner+2-len([]rune(leftTitle))-len([]rune(rightTitle)))
-		}
-		top := " " + c.UI.fgRGB(borderCol, "╭") + c.UI.modeBadge(mode) + c.UI.fgRGB(ColMuted, strings.TrimPrefix(leftTitle, " "+mode)) + c.UI.fgRGB(borderCol, strings.Repeat("─", dashLen)) + c.UI.fgRGB(ColMuted, rightTitle) + c.UI.fgRGB(borderCol, "╮")
-		if len([]rune(leftTitle)) == len(" "+mode+" ") {
-			top = " " + c.UI.fgRGB(borderCol, "╭ ") + c.UI.modeBadge(mode) + c.UI.fgRGB(borderCol, " "+strings.Repeat("─", dashLen)) + c.UI.fgRGB(ColMuted, rightTitle) + c.UI.fgRGB(borderCol, "╮")
-		}
-		fmt.Fprintln(c.UI.Out, top)
-
-		// Input line (single-line horizontal viewport around cursor so wrapping never breaks redraw!).
-		textStr := string(buf)
-		displayRunes := buf
-		isMulti := strings.Contains(textStr, "\n")
-		if isMulti {
-			lines := strings.Split(textStr, "\n")
-			first := lines[0]
-			displayRunes = []rune(fmt.Sprintf("%s  [+%d lines]", TruncRunes(first, max(8, inner-16)), len(lines)-1))
-		}
-		promptPrefix := "› "
-		inputW := inner - 2
-		viewStart := 0
-		if !isMulti && len(displayRunes) > inputW {
-			if cursor > inputW-1 {
-				viewStart = cursor - (inputW - 1)
+		boxLines, inputCol := c.formatComposer(mode, model, ctxPct, buf, cursor, acSel, ctrlCPending, w)
+		for i, l := range boxLines {
+			if i > 0 {
+				fmt.Fprintln(c.UI.Out)
 			}
-			if viewStart > len(displayRunes)-inputW {
-				viewStart = len(displayRunes) - inputW
-			}
+			fmt.Fprint(c.UI.Out, l)
 		}
-		viewEnd := viewStart + inputW
-		if viewEnd > len(displayRunes) {
-			viewEnd = len(displayRunes)
-		}
-		visible := string(displayRunes[viewStart:viewEnd])
-		var inputCell string
-		if len(buf) == 0 {
-			placeholder := TruncRunes("Ask anything, or type / …", inputW)
-			inputCell = padRightVisual(c.UI.fgRGB(ColSubtle, placeholder), inputW)
-		} else {
-			inputCell = padRightVisual(c.UI.fgRGB(ColText, visible), inputW)
-		}
-		fmt.Fprintln(c.UI.Out, " "+c.UI.fgRGB(borderCol, "│ ")+c.UI.fgRGB(ColAccent, promptPrefix)+inputCell+c.UI.fgRGB(borderCol, " │"))
-		bot := " " + c.UI.fgRGB(borderCol, "╰"+strings.Repeat("─", inner+2)+"╯")
-		fmt.Fprint(c.UI.Out, bot)
-
-		totalLines := 3 // top, input, bottom
-		// Slash command live autocomplete drawer (below composer box).
-		matches := []SlashCmd{}
-		if strings.HasPrefix(textStr, "/") && !isMulti {
-			matches = c.filterCommands(textStr)
-		}
-		if len(matches) > 0 {
-			if acSel >= len(matches) {
-				acSel = 0
-			}
-			if acSel < 0 {
-				acSel = len(matches) - 1
-			}
-			maxRows := 6
-			if len(matches) < maxRows {
-				maxRows = len(matches)
-			}
-			start := 0
-			if acSel >= maxRows {
-				start = acSel - maxRows + 1
-			}
-			for i := start; i < start+maxRows && i < len(matches); i++ {
-				m := matches[i]
-				namePad := padRightVisual(m.Name, 9)
-				descMax := max(8, inner-12)
-				desc := TruncRunes(m.Desc, descMax)
-				if i == acSel {
-					row := " " + c.UI.fgRGB(ColAccent, "▸ ") + c.UI.boldRGB(ColAccent, namePad) + c.UI.fgRGB(ColText, desc)
-					if c.UI.TrueColor {
-						row = " " + c.UI.fgBgRGB(ColAccent, ColSelBg, " ▸ "+padRightVisual(m.Name, 9)+padRightVisual(desc, max(8, inner-11))+" ")
-					}
-					fmt.Fprint(c.UI.Out, "\n"+row)
-				} else {
-					fmt.Fprint(c.UI.Out, "\n   "+c.UI.fgRGB(ColMuted, namePad)+c.UI.fgRGB(ColSubtle, desc))
-				}
-				totalLines++
-			}
-		} else if ctrlCPending {
-			fmt.Fprint(c.UI.Out, "\n  "+c.UI.fgRGB(ColMuted, "press Ctrl+C again or /quit to exit"))
-			totalLines++
-		}
-
-		renderedLines = totalLines
-		cursorLineOffset = totalLines - 1
-
-		// Move cursor back up to exact editing position inside the composer line.
-		up := totalLines - 2
+		renderedLines = len(boxLines)
+		// Move cursor back up from last line (index len-1) to input line (index 1).
+		up := len(boxLines) - 2
 		if up > 0 {
 			fmt.Fprintf(c.UI.Out, "\033[%dA", up)
 		}
-		colPos := 6 // " │ › " = 5 visual cols, 1-indexed = 6
-		if !isMulti {
-			colPos += cursor - viewStart
-		} else {
-			colPos += len(displayRunes) - viewStart
-		}
-		fmt.Fprintf(c.UI.Out, "\r\033[%dC", colPos-1)
+		fmt.Fprintf(c.UI.Out, "\r\033[%dC", inputCol)
 		cursorLineOffset = 1
 	}
 
@@ -475,6 +368,116 @@ func (c *Composer) readInteractive(f *os.File, mode, model string, ctxPct int) R
 			}
 		}
 	}
+}
+
+// formatComposer builds the exact visual lines of the composer box and returns the
+// 0-based cursor column offset inside the input line.
+func (c *Composer) formatComposer(mode, model string, ctxPct int, buf []rune, cursor, acSel int, ctrlCPending bool, w int) ([]string, int) {
+	inner := boxInner(w, 76)
+	borderCol := ColSubtle
+	if mode == "auto" {
+		borderCol = ColAmber
+	} else if mode == "plan" {
+		borderCol = ColIndigo
+	}
+
+	// Top border: " ╭ <mode> · <model> ── <pct>% ╮" == exactly inner+5 <= w-1 cols.
+	topRight := c.UI.fgRGB(ColMuted, fmt.Sprintf(" %d%% ", ctxPct))
+	badge := c.UI.modeBadge(mode)
+	modelMax := (inner + 2) - visualLen(" "+mode+" ·  ") - visualLen(topRight) - 1
+	var topLeft string
+	if modelMax >= 6 {
+		topLeft = " " + badge + c.UI.fgRGB(ColMuted, " · "+TruncRunes(model, modelMax)+" ")
+	} else {
+		topLeft = " " + badge + " "
+	}
+	dashLen := (inner + 2) - visualLen(topLeft) - visualLen(topRight)
+	if dashLen < 1 {
+		dashLen = 1
+	}
+	top := " " + c.UI.fgRGB(borderCol, "╭") + topLeft + c.UI.fgRGB(borderCol, strings.Repeat("─", dashLen)) + topRight + c.UI.fgRGB(borderCol, "╮")
+
+	// Input row: " │ › <inputCell> │" == exactly inner+5 <= w-1 cols.
+	textStr := string(buf)
+	displayRunes := buf
+	isMulti := strings.Contains(textStr, "\n")
+	if isMulti {
+		lines := strings.Split(textStr, "\n")
+		first := lines[0]
+		displayRunes = []rune(fmt.Sprintf("%s [+%dL]", TruncRunes(first, max(6, inner-11)), len(lines)-1))
+	}
+	inputW := max(8, inner-2)
+	viewStart := 0
+	if !isMulti && len(displayRunes) > inputW {
+		if cursor > inputW-1 {
+			viewStart = cursor - (inputW - 1)
+		}
+		if viewStart > len(displayRunes)-inputW {
+			viewStart = len(displayRunes) - inputW
+		}
+	}
+	viewEnd := viewStart + inputW
+	if viewEnd > len(displayRunes) {
+		viewEnd = len(displayRunes)
+	}
+	visible := string(displayRunes[viewStart:viewEnd])
+	var inputCell string
+	if len(buf) == 0 {
+		inputCell = padRightVisual(c.UI.fgRGB(ColSubtle, TruncRunes("Ask anything, or / …", inputW)), inputW)
+	} else {
+		inputCell = padRightVisual(c.UI.fgRGB(ColText, visible), inputW)
+	}
+	inputLine := " " + c.UI.fgRGB(borderCol, "│ ") + c.UI.fgRGB(ColAccent, "› ") + inputCell + c.UI.fgRGB(borderCol, " │")
+	botLine := " " + c.UI.fgRGB(borderCol, "╰"+strings.Repeat("─", inner+2)+"╯")
+
+	out := []string{top, inputLine, botLine}
+
+	// Live slash-command autocomplete drawer.
+	var matches []SlashCmd
+	if strings.HasPrefix(textStr, "/") && !isMulti {
+		matches = c.filterCommands(textStr)
+	}
+	if len(matches) > 0 {
+		if acSel >= len(matches) {
+			acSel = 0
+		}
+		if acSel < 0 {
+			acSel = len(matches) - 1
+		}
+		maxRows := 6
+		if len(matches) < maxRows {
+			maxRows = len(matches)
+		}
+		start := 0
+		if acSel >= maxRows {
+			start = acSel - maxRows + 1
+		}
+		for i := start; i < start+maxRows && i < len(matches); i++ {
+			m := matches[i]
+			namePad := padRightVisual(m.Name, 9)
+			desc := TruncRunes(m.Desc, max(6, inner-11))
+			rowInner := padRightVisual("▸ "+namePad+desc, inner)
+			if i == acSel {
+				if c.UI.TrueColor {
+					out = append(out, " "+c.UI.fgBgRGB(ColAccent, ColSelBg, " "+rowInner+" "))
+				} else {
+					out = append(out, "  "+c.UI.boldRGB(ColAccent, rowInner))
+				}
+			} else {
+				out = append(out, "  "+c.UI.fgRGB(ColMuted, "  "+namePad)+c.UI.fgRGB(ColSubtle, desc))
+			}
+		}
+	} else if ctrlCPending {
+		out = append(out, "  "+c.UI.fgRGB(ColMuted, TruncRunes("press Ctrl+C again or /quit", inner)))
+	}
+
+	colOffset := 5 // " │ › " is 5 columns wide (0-based C shift lands right after '› ').
+	if !isMulti {
+		colOffset += cursor - viewStart
+	} else {
+		colOffset += len(displayRunes) - viewStart
+	}
+	return out, colOffset
 }
 
 // suppress unused warning guard
